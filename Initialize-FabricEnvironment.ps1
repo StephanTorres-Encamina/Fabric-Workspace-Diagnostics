@@ -27,6 +27,73 @@ param(
     [string]$TenantId
 )
 
+function Invoke-AzRestWithAuthRecovery {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Url,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Resource,
+
+        [Parameter(Mandatory = $true)]
+        [string]$OperationName,
+
+        [Parameter(Mandatory = $false)]
+        [string]$TenantIdForLogin
+    )
+
+    $response = az rest --method get --url $Url --resource $Resource 2>&1
+    $responseText = [string]$response
+
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($responseText)) {
+        return @{
+            Success = $true
+            Response = $responseText
+        }
+    }
+
+    $tokenExpired = $responseText -match "token_expired|invalid_grant|AADSTS70043|Status_InteractionRequired|InteractionRequired"
+    if ($tokenExpired) {
+        Write-Host "[WARNING] Session token expired while retrieving $OperationName." -ForegroundColor Yellow
+        Write-Host "[INFO] Re-authenticating interactively and retrying..." -ForegroundColor Yellow
+
+        & az logout | Out-Null
+
+        $scope = "$Resource/.default"
+        $loginArgs = @("login", "--allow-no-subscriptions", "--scope", $scope)
+        if ($TenantIdForLogin) {
+            $loginArgs += "--tenant"
+            $loginArgs += $TenantIdForLogin
+        }
+
+        & az @loginArgs | Out-Null
+
+        if ($LASTEXITCODE -ne 0) {
+            return @{
+                Success = $false
+                Response = $responseText
+                ErrorType = "ReauthenticationFailed"
+            }
+        }
+
+        $response = az rest --method get --url $Url --resource $Resource 2>&1
+        $responseText = [string]$response
+
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($responseText)) {
+            return @{
+                Success = $true
+                Response = $responseText
+            }
+        }
+    }
+
+    return @{
+        Success = $false
+        Response = $responseText
+        ErrorType = "ApiError"
+    }
+}
+
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host "  FABRIC ENVIRONMENT INITIALIZATION" -ForegroundColor Cyan
@@ -62,21 +129,29 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $currentAccount = az account show --query "user.name" -o tsv
+$resolvedTenantId = if ($TenantId) { $TenantId } else { (az account show --query "tenantId" -o tsv) }
 Write-Host "[SUCCESS] Authenticated as: $currentAccount" -ForegroundColor Green
 Write-Host ""
 
 # Step 3: List Available Capacities
 Write-Host "Step 3: Retrieving available Fabric capacities..." -ForegroundColor Yellow
 
-$capacitiesResponse = az rest --method get `
-    --url "https://api.powerbi.com/v1.0/myorg/admin/capacities" `
-    --resource "https://analysis.windows.net/powerbi/api" 2>$null
+$capacitiesCall = Invoke-AzRestWithAuthRecovery `
+    -Url "https://api.powerbi.com/v1.0/myorg/admin/capacities" `
+    -Resource "https://analysis.windows.net/powerbi/api" `
+    -OperationName "Fabric capacities" `
+    -TenantIdForLogin $resolvedTenantId
 
-if (-not $capacitiesResponse) {
+if (-not $capacitiesCall.Success) {
     Write-Host "[WARNING] Unable to retrieve capacity information (may require elevated permissions)" -ForegroundColor Yellow
+    if ($capacitiesCall.Response) {
+        Write-Host "[DEBUG] Capacity API response:" -ForegroundColor DarkGray
+        Write-Host $capacitiesCall.Response -ForegroundColor DarkGray
+    }
     $capacities = @()
 } else {
     try {
+        $capacitiesResponse = $capacitiesCall.Response
         $capacitiesData = $capacitiesResponse | ConvertFrom-Json
         $capacities = $capacitiesData.value
         Write-Host "[SUCCESS] Found $($capacities.Count) capacities" -ForegroundColor Green
@@ -98,12 +173,33 @@ Write-Host ""
 # Step 4: List Available Workspaces
 Write-Host "Step 4: Retrieving available Fabric workspaces..." -ForegroundColor Yellow
 
-$workspacesResponse = az rest --method get `
-    --url "https://api.fabric.microsoft.com/v1/workspaces" `
-    --resource "https://api.fabric.microsoft.com" 2>$null
+$workspacesCall = Invoke-AzRestWithAuthRecovery `
+    -Url "https://api.fabric.microsoft.com/v1/workspaces" `
+    -Resource "https://api.fabric.microsoft.com" `
+    -OperationName "Fabric workspaces" `
+    -TenantIdForLogin $resolvedTenantId
 
-if (-not $workspacesResponse) {
-    Write-Host "[ERROR] Unable to retrieve workspaces" -ForegroundColor Red
+if (-not $workspacesCall.Success -and [string]::IsNullOrWhiteSpace([string]$workspacesCall.Response)) {
+    Write-Host "[ERROR] Unable to retrieve workspaces - no response from API" -ForegroundColor Red
+    Write-Host "[INFO] Debugging tips:" -ForegroundColor Yellow
+    Write-Host "  1. Verify your account has Fabric access in this tenant" -ForegroundColor Gray
+    Write-Host "  2. Try with a different subscription: az account set --subscription <SUBSCRIPTION_ID>" -ForegroundColor Gray
+    Write-Host "  3. List available accounts: az account list --output table" -ForegroundColor Gray
+    Write-Host "  4. Your current account: $currentAccount" -ForegroundColor Gray
+    exit 1
+}
+
+$workspacesResponse = [string]$workspacesCall.Response
+
+# Check if response contains error
+if ((-not $workspacesCall.Success) -or $workspacesResponse -match "error|Error|ERROR" -or $workspacesResponse -like "*unauthorized*") {
+    Write-Host "[ERROR] API returned an error:" -ForegroundColor Red
+    Write-Host $workspacesResponse -ForegroundColor Red
+    Write-Host ""
+    Write-Host "[INFO] Possible causes:" -ForegroundColor Yellow
+    Write-Host "  - Insufficient permissions for Fabric API" -ForegroundColor Gray
+    Write-Host "  - Account not licensed for Fabric" -ForegroundColor Gray
+    Write-Host "  - Tenant doesn't have Fabric enabled" -ForegroundColor Gray
     exit 1
 }
 
@@ -113,7 +209,8 @@ try {
     Write-Host "[SUCCESS] Found $($workspaces.Count) workspaces" -ForegroundColor Green
 }
 catch {
-    Write-Host "[ERROR] Error parsing workspace data" -ForegroundColor Red
+    Write-Host "[ERROR] Error parsing workspace data: $_" -ForegroundColor Red
+    Write-Host "[DEBUG] Response was: $workspacesResponse" -ForegroundColor Gray
     exit 1
 }
 
