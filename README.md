@@ -29,7 +29,7 @@ The script will:
 Run diagnostics on a specific workspace with its ID:
 
 ```powershell
-.\Run-FabricDiagnostics.ps1 -WorkspaceId "8eaf858a-82a5-4403-ab49-41808dd844b2" -ExportMetrics
+.\Run-FabricDiagnostics.ps1 -WorkspaceId "8eaf858a-82a5-4403-ab49-41808dd844b2"
 ```
 
 ### Method 3: Specify Tenant
@@ -70,6 +70,7 @@ If you have multiple tenants, specify the tenant ID:
 | **Run-FabricDiagnostics.ps1** | Master diagnostics orchestrator | Called by Initialize or directly |
 | **Get-FabricWorkspaceMetrics.ps1** | Metrics collector | Called by Run-FabricDiagnostics |
 | **README.md** | This documentation | Reference |
+| **README_ES.md** | Spanish documentation | Reference |
 | **QUICKREF.md** | Quick reference guide | Reference |
 
 ---
@@ -94,8 +95,18 @@ This step:
 
 ### 2. View Results
 - Console output with workspace summaries
-- JSON metrics files (timestamped, one per workspace)
+- JSON metrics files and markdown inventory reports (timestamped, one per workspace)
 - Batch diagnostics summary report
+
+Output path is generated automatically per run:
+
+```text
+results/yyyy/MM/ddHH-mm/
+```
+
+Each run folder includes:
+- `workspace-metrics-yyyyMMdd-HHmmss.json`
+- `Workspace-Inventory-Report.md`
 
 ### 3. Repeat for Other Workspaces
 Simply run `.\Initialize-FabricEnvironment.ps1` again to select different workspace(s).
@@ -131,6 +142,19 @@ az logout
 
 ## Understanding the Output
 
+### Results Folder Structure
+
+```text
+results/
+   2026/
+      05/
+         1513-27/
+            workspace-metrics-20260515-132742.json
+            Workspace-Inventory-Report.md
+```
+
+Note: The script uses `ddHH-mm` for the run folder because `:` is not valid in Windows folder names.
+
 ### Metrics File (JSON)
 ```json
 {
@@ -154,6 +178,13 @@ Use this for:
 - Historical tracking
 - Trend analysis
 - Automated reporting
+
+### Workspace Inventory Report (Markdown)
+
+`Workspace-Inventory-Report.md` is generated automatically for each run and includes:
+- Workspace summary (name, id, region, capacity, workloads)
+- Inventory by artifact type
+- Artifact-level details (type, name, size in MB, permissions count)
 
 ### Console Output
 Shows real-time metrics:
@@ -235,7 +266,7 @@ az login
    ```
 
 2. **Create Shared Report Location**
-   - Copy `Integrated-Capacity-Report.md` to shared drive
+   - Copy `Workspace-Inventory-Report.md` to shared drive
    - Update after each diagnostic run
    - Share with stakeholders monthly
 
@@ -253,12 +284,13 @@ az login
 
 ## Support & Documentation
 
-- **Integrated Report:** `Integrated-Capacity-Report.md` (comprehensive analysis)
+- **Per-run Inventory Report:** `results/yyyy/MM/ddHH-mm/Workspace-Inventory-Report.md`
+- **Raw Metrics JSON:** `results/yyyy/MM/ddHH-mm/workspace-metrics-yyyyMMdd-HHmmss.json`
 - **Fabric Admin Portal:** https://app.fabric.microsoft.com/admin
 - **API Documentation:** https://learn.microsoft.com/en-us/fabric/rest-api/
 
 ---
 
-**Last Update:** March 6, 2026  
+**Last Update:** May 15, 2026  
 **Toolkit Version:** 1.0  
 **Organization:** TribuData Encamina
